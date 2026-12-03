@@ -1,0 +1,427 @@
+"""Authentication and role-authorization regression tests."""
+
+from datetime import timedelta
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from _auth_test_support import (
+    app,
+    ensure_test_accounts,
+    headers_for,
+    login_payload,
+    token_for,
+    user_for,
+    TEST_EMAILS,
+    TEST_PASSWORDS,
+)
+from auth_store import create_users, get_user_by_email, set_user_role
+from config import AUTH_COOKIE_NAME, validate_auth_configuration
+
+TEST_ORIGIN = {"Origin": "http://localhost:5173"}
+
+
+ANALYTICS_ENDPOINTS = [
+    "/api/executive/overview",
+    "/api/executive/revenue-trend",
+    "/api/executive/customer-analysis",
+    "/api/marketing/overview",
+    "/api/marketing/campaigns",
+    "/api/marketing/channel-performance",
+    "/api/marketing/campaign-trend",
+    "/api/crm/overview",
+    "/api/crm/churn",
+    "/api/crm/clv",
+    "/api/crm/customer-analysis",
+    "/api/sales/overview",
+    "/api/sales/revenue-trend",
+    "/api/sales/branches",
+    "/api/sales/products",
+    "/api/sales/transactions",
+    "/api/product/overview",
+    "/api/product/performance",
+    "/api/product/categories",
+    "/api/product/affinity",
+]
+
+
+class AuthenticationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.client = TestClient(app)
+        cls.client.__enter__()
+        ensure_test_accounts()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.client.__exit__(None, None, None)
+
+    def test_every_analytics_endpoint_requires_authentication(self) -> None:
+        for endpoint in ANALYTICS_ENDPOINTS:
+            with self.subTest(endpoint=endpoint):
+                result = self.client.get(endpoint)
+                self.assertEqual(result.status_code, 401, result.text)
+                self.assertEqual(result.json()["status"], "ERROR")
+                self.assertEqual(
+                    result.headers.get("www-authenticate"), "Bearer"
+                )
+
+    def test_invalid_and_expired_tokens_are_rejected(self) -> None:
+        invalid = self.client.get(
+            "/api/crm/overview",
+            headers={"Authorization": "Bearer not-a-valid-token"},
+        )
+        self.assertEqual(invalid.status_code, 401)
+
+        expired_token = token_for(
+            "crm",
+            expires_delta=timedelta(seconds=-30),
+        )
+        expired = self.client.get(
+            "/api/crm/overview",
+            headers={"Authorization": f"Bearer {expired_token}"},
+        )
+        self.assertEqual(expired.status_code, 401)
+
+    def test_accounts_only_access_permitted_role_endpoints(self) -> None:
+        allowed = [
+            ("marketing", "/api/marketing/overview"),
+            ("crm", "/api/crm/overview"),
+            ("sales", "/api/sales/overview"),
+            ("product", "/api/product/overview"),
+            ("sales", "/api/executive/overview"),
+            ("marketing", "/api/crm/churn"),
+            ("marketing", "/api/crm/customer-analysis"),
+        ]
+        for role, endpoint in allowed:
+            with self.subTest(role=role, endpoint=endpoint):
+                result = self.client.get(endpoint, headers=headers_for(role))
+                self.assertEqual(result.status_code, 200, result.text)
+
+        denied = [
+            ("marketing", "/api/crm/clv"),
+            ("crm", "/api/marketing/overview"),
+            ("sales", "/api/product/overview"),
+            ("product", "/api/sales/overview"),
+            ("marketing", "/api/executive/overview"),
+            ("crm", "/api/executive/overview"),
+            ("product", "/api/executive/overview"),
+        ]
+        for role, endpoint in denied:
+            with self.subTest(role=role, endpoint=endpoint):
+                result = self.client.get(endpoint, headers=headers_for(role))
+                self.assertEqual(result.status_code, 403, result.text)
+                self.assertEqual(result.json()["status"], "ERROR")
+
+    def test_login_derives_role_from_registered_account(self) -> None:
+        rejected_role = self.client.post(
+            "/api/auth/login",
+            json=login_payload("marketing", requested_role="crm"),
+            headers=TEST_ORIGIN,
+        )
+        self.assertEqual(rejected_role.status_code, 403)
+        self.assertNotIn("access_token", rejected_role.text)
+
+        result = self.client.post(
+            "/api/auth/login",
+            json=login_payload("marketing", requested_role="marketing"),
+            headers=TEST_ORIGIN,
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+        payload = result.json()["data"]
+        self.assertEqual(payload["user"]["role"], "marketing")
+        self.assertGreater(payload["expires_in"], 0)
+        self.assertEqual(payload["token_type"], "bearer")
+        self.assertNotIn("access_token", payload)
+        set_cookie = result.headers.get("set-cookie", "").casefold()
+        self.assertIn("httponly", set_cookie)
+        self.assertIn("path=/api", set_cookie)
+        self.assertNotIn("password", result.text.casefold())
+        self.assertNotIn("password_hash", result.text.casefold())
+        self.assertNotIn("requested_role", payload)
+        self.client.cookies.clear()
+
+        wrong_password = login_payload("marketing", requested_role="marketing")
+        wrong_password["password"] = "incorrect " + wrong_password["password"]
+        invalid_login = self.client.post(
+            "/api/auth/login",
+            json=wrong_password,
+            headers=TEST_ORIGIN,
+        )
+        self.assertEqual(invalid_login.status_code, 401)
+
+    def test_demo_login_uses_selected_role_and_invalidates_sessions(self) -> None:
+        with (
+            patch("auth_service.DEMO_LOGIN_ENABLED", True),
+            patch("routers.auth.DEMO_LOGIN_ENABLED", True),
+        ):
+            missing_role = self.client.post(
+                "/api/auth/login",
+                json={
+                    "email": "not-an-account@example.net",
+                    "password": "any demo password",
+                },
+                headers=TEST_ORIGIN,
+            )
+            self.assertEqual(missing_role.status_code, 422)
+
+            for role in ("marketing", "crm", "sales", "product"):
+                with self.subTest(role=role):
+                    self.client.cookies.clear()
+                    email = f"unregistered-{role}@example.net"
+                    logged_in = self.client.post(
+                        "/api/auth/login",
+                        json={
+                            "email": email,
+                            "password": f"any password for {role}",
+                            "requested_role": role,
+                        },
+                        headers=TEST_ORIGIN,
+                    )
+                    self.assertEqual(logged_in.status_code, 200, logged_in.text)
+                    user = logged_in.json()["data"]["user"]
+                    self.assertEqual(
+                        user,
+                        {
+                            "email": email,
+                            "role": role,
+                            "dashboard_roles": [
+                                "marketing",
+                                "crm",
+                                "sales",
+                                "product",
+                            ],
+                            "is_demo": True,
+                        },
+                    )
+
+                    current = self.client.get("/api/auth/me")
+                    self.assertEqual(current.status_code, 200, current.text)
+                    self.assertEqual(current.json()["data"]["user"], user)
+
+                    analytics = self.client.get(f"/api/{role}/overview")
+                    self.assertEqual(analytics.status_code, 200, analytics.text)
+
+                    other_role = "crm" if role != "crm" else "sales"
+                    previous_token = self.client.cookies.get(AUTH_COOKIE_NAME)
+                    self.assertIsNotNone(previous_token)
+                    role_switch = self.client.post(
+                        "/api/auth/switch-role",
+                        json={"role": other_role},
+                        headers=TEST_ORIGIN,
+                    )
+                    self.assertEqual(role_switch.status_code, 200, role_switch.text)
+                    switched_user = role_switch.json()["data"]["user"]
+                    self.assertEqual(switched_user["email"], email)
+                    self.assertEqual(switched_user["role"], other_role)
+                    self.assertTrue(switched_user["is_demo"])
+                    self.assertGreater(role_switch.json()["data"]["expires_in"], 0)
+
+                    cross_dashboard = self.client.get(f"/api/{role}/overview")
+                    self.assertEqual(
+                        cross_dashboard.status_code, 403, cross_dashboard.text
+                    )
+                    active_dashboard = self.client.get(
+                        f"/api/{other_role}/overview"
+                    )
+                    self.assertEqual(
+                        active_dashboard.status_code, 200, active_dashboard.text
+                    )
+                    stale_token = self.client.get(
+                        f"/api/{role}/overview",
+                        headers={"Authorization": f"Bearer {previous_token}"},
+                    )
+                    self.assertEqual(stale_token.status_code, 401)
+
+                    unchanged_identity = self.client.get("/api/auth/me")
+                    self.assertEqual(
+                        unchanged_identity.json()["data"]["user"]["role"],
+                        other_role,
+                    )
+
+                    logged_out = self.client.post(
+                        "/api/auth/logout",
+                        headers=TEST_ORIGIN,
+                    )
+                    self.assertEqual(logged_out.status_code, 200, logged_out.text)
+                    invalidated = self.client.get("/api/auth/me")
+                    self.assertEqual(invalidated.status_code, 401)
+                    self.client.cookies.clear()
+
+    def test_demo_role_access_is_scoped_and_customer_records_are_denied(self) -> None:
+        customer_id = self.client.get(
+            "/api/crm/customers?limit=1",
+            headers=headers_for("crm"),
+        ).json()["data"]["items"][0]["customer_id"]
+        dashboard_endpoints = {
+            "marketing": "/api/marketing/overview",
+            "crm": "/api/crm/overview",
+            "sales": "/api/sales/overview",
+            "product": "/api/product/overview",
+        }
+        customer_record_endpoints = [
+            "/api/crm/customers?limit=1",
+            f"/api/crm/customers/{customer_id}",
+            f"/api/crm/customers/{customer_id}/transactions",
+            f"/api/crm/customers/{customer_id}/transactions/not-a-transaction/items",
+            f"/api/crm/customers/{customer_id}/membership-history",
+            f"/api/crm/customers/{customer_id}/products",
+            f"/api/crm/customers/{customer_id}/interactions",
+            f"/api/crm/customers/{customer_id}/private",
+        ]
+        with (
+            patch("auth_service.DEMO_LOGIN_ENABLED", True),
+            patch("routers.auth.DEMO_LOGIN_ENABLED", True),
+        ):
+            for role, endpoint in dashboard_endpoints.items():
+                with self.subTest(role=role):
+                    self.client.cookies.clear()
+                    login = self.client.post(
+                        "/api/auth/login",
+                        json={
+                            "email": f"demo-{role}@example.net",
+                            "password": "unverified demo password",
+                            "requested_role": role,
+                        },
+                        headers=TEST_ORIGIN,
+                    )
+                    self.assertEqual(login.status_code, 200, login.text)
+                    own_dashboard = self.client.get(endpoint)
+                    self.assertEqual(own_dashboard.status_code, 200)
+
+                    other_role = next(
+                        item for item in dashboard_endpoints if item != role
+                    )
+                    denied_dashboard = self.client.get(
+                        dashboard_endpoints[other_role]
+                    )
+                    self.assertEqual(denied_dashboard.status_code, 403)
+
+                    aggregate = self.client.get("/api/crm/customers/overview")
+                    self.assertEqual(aggregate.status_code, 200, aggregate.text)
+                    for private_field in (
+                        '"customer_id"',
+                        '"customer_name"',
+                        '"email"',
+                        '"phone"',
+                    ):
+                        self.assertNotIn(private_field, aggregate.text)
+
+                    for record_endpoint in customer_record_endpoints:
+                        with self.subTest(endpoint=record_endpoint):
+                            result = self.client.get(record_endpoint)
+                            self.assertEqual(result.status_code, 403, result.text)
+
+                    self.client.cookies.clear()
+
+    def test_demo_tokens_are_rejected_when_demo_mode_is_disabled(self) -> None:
+        with (
+            patch("auth_service.DEMO_LOGIN_ENABLED", True),
+            patch("routers.auth.DEMO_LOGIN_ENABLED", True),
+        ):
+            login = self.client.post(
+                "/api/auth/login",
+                json={
+                    "email": "temporary@example.net",
+                    "password": "not checked in demo",
+                    "requested_role": "marketing",
+                },
+                headers=TEST_ORIGIN,
+            )
+            self.assertEqual(login.status_code, 200, login.text)
+
+        with patch("auth_service.DEMO_LOGIN_ENABLED", False):
+            rejected = self.client.get("/api/auth/me")
+            self.assertEqual(rejected.status_code, 401)
+        self.client.cookies.clear()
+
+    def test_demo_mode_fails_closed_when_configuration_is_unsafe(self) -> None:
+        with (
+            patch("config.DEMO_LOGIN_REQUESTED", True),
+            patch("config.DEMO_LOGIN_ENABLED", False),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "localhost-only HTTP CORS"):
+                validate_auth_configuration()
+
+    def test_each_registered_role_can_login_and_bulk_creation_is_atomic(self) -> None:
+        for role, email in TEST_EMAILS.items():
+            with self.subTest(role=role):
+                result = self.client.post(
+                    "/api/auth/login",
+                    json={
+                        "email": email,
+                        "password": TEST_PASSWORDS[role],
+                        "requested_role": role,
+                    },
+                    headers=TEST_ORIGIN,
+                )
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["data"]["user"]["role"], role)
+                self.assertIn("httponly", result.headers.get("set-cookie", "").casefold())
+                self.client.cookies.clear()
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            create_users(
+                [
+                    ("new.atomic@example.com", "product", "hashed-password"),
+                    (TEST_EMAILS["marketing"], "marketing", "hashed-password"),
+                ]
+            )
+        self.assertIsNone(get_user_by_email("new.atomic@example.com"))
+
+    def test_login_rejects_untrusted_or_missing_origin(self) -> None:
+        result = self.client.post(
+            "/api/auth/login",
+            json=login_payload("marketing", requested_role="marketing"),
+        )
+        self.assertEqual(result.status_code, 403)
+
+    def test_role_switch_cannot_elevate_account_permissions(self) -> None:
+        result = self.client.post(
+            "/api/auth/switch-role",
+            headers={**headers_for("marketing"), **TEST_ORIGIN},
+            json={"role": "crm"},
+        )
+        self.assertEqual(result.status_code, 403)
+
+        current = self.client.get(
+            "/api/auth/me",
+            headers=headers_for("marketing"),
+        )
+        self.assertEqual(current.status_code, 200)
+        self.assertEqual(current.json()["data"]["user"]["role"], "marketing")
+
+    def test_logout_invalidates_existing_access_token(self) -> None:
+        token = token_for("crm")
+        headers = {"Authorization": f"Bearer {token}"}
+        logged_out = self.client.post(
+            "/api/auth/logout",
+            headers={**headers, **TEST_ORIGIN},
+        )
+        self.assertEqual(logged_out.status_code, 200, logged_out.text)
+
+        after_logout = self.client.get("/api/crm/overview", headers=headers)
+        self.assertEqual(after_logout.status_code, 401)
+
+    def test_operator_role_change_invalidates_old_tokens(self) -> None:
+        user = user_for("marketing")
+        old_token = token_for("marketing")
+        self.assertTrue(set_user_role(user.user_id, "crm"))
+        try:
+            stale = self.client.get(
+                "/api/crm/overview",
+                headers={"Authorization": f"Bearer {old_token}"},
+            )
+            self.assertEqual(stale.status_code, 401)
+
+            updated_user = get_user_by_email(user.email)
+            self.assertIsNotNone(updated_user)
+            self.assertEqual(updated_user.role, "crm")
+        finally:
+            self.assertTrue(set_user_role(user.user_id, "marketing"))
+
+
+if __name__ == "__main__":
+    unittest.main()
