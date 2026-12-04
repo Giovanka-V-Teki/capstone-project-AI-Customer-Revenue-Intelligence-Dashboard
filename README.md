@@ -30,7 +30,7 @@ Open localhost
 ```
 
 
-## Features
+## Pustaka 
 
 - Python == 3.13.7
 - node.js == 22.20.0
@@ -48,6 +48,10 @@ Open localhost
 ![App Screenshot](images/gambar2.png)
 
 ![App Screenshot](images/gambar3.png)
+
+## Screenshots
+Link laporan :
+[https://docs.google.com/document/d/1TVI8qyKngcL81dKe-nGRqCfxoaUcXAbCgF9KwW8oTBg/edit?usp=sharing]
 
 
 ## Nama Kelompok
