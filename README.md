@@ -19,7 +19,7 @@ Go to the project directory capstone
 
 double klik
 
-```bash
+```
   START_VTEKI.bat
 ```
 
