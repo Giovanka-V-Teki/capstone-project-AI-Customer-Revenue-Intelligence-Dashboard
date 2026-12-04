@@ -1,7 +1,6 @@
 
 # Capstone Project - AI Customer & Revenue Intelligence Platform
-
-
+Project capstone ini membangun Customer 360 yang mencakup prediksi churn, CLV, tindakan campaign, serta peramalan pendapatan lengkap dengan aturan persetujuan dan audit. Studi kasusnya menggunakan PT Nusantara Beauty & Wellness dengan data sintetis yang menjaga privasi dan keamanan tanpa memakai data maupun kontak asli.
 
 
 ## Run Locally
