@@ -17,8 +17,11 @@ Go to the project directory capstone
   cd capstone
 ```
 
-Start the server
-"Klik dua kali START_VTEKI.bat"
+double klik
+
+```bash
+  START_VTEKI.bat
+```
 
 Open localhost 
 
