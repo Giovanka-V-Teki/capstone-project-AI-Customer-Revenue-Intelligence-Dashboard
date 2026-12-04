@@ -5,28 +5,22 @@ Project capstone ini membangun Customer 360 yang mencakup prediksi churn, CLV, t
 
 ## Run Locally
 
-Clone the project
+Clone project
 
 ```bash
-  git clone https://link-to-project
+  git clone https://github.com/anggicute44/capstone-project-AI-Customer-Revenue-Intelligence-Dashboard.git
 ```
 
-Go to the project directory
+Go to the project directory capstone
 
 ```bash
-  cd my-project
-```
-
-Install dependencies
-
-```bash
-  npm install
+  cd capstone
 ```
 
 Start the server
 
 ```bash
-  npm run start
+  klik START_VTEKI.bat
 ```
 
 
