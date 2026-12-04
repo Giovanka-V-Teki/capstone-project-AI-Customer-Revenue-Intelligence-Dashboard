@@ -30,9 +30,10 @@ Open localhost
 ```
 
 
-## Demo
+## Features
 
-Insert gif or link to demo
+- Python 3.13.7
+- node.js 22.20.0
 
 
 ## Screenshots
