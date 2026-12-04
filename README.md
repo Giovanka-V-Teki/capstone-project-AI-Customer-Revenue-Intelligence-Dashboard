@@ -23,6 +23,12 @@ Start the server
   klik START_VTEKI.bat
 ```
 
+Open localhost 
+
+```bash
+  127.0.0.1
+```
+
 
 ## Demo
 
