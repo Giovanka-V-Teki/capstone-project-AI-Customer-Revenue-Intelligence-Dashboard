@@ -52,6 +52,6 @@ Open localhost
 
 ## Nama Kelompok
 
- - 
- - 
- - 
+ - Anggrayni Layuk Mangayun - 71220917 
+ - Cynthia Angeline - 71220858
+ - Kevin Christian - 71210797
