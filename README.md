@@ -32,13 +32,13 @@ Open localhost
 
 ## Features
 
-- Python 3.13.7
-- node.js 22.20.0
-- uvicorn 0.55.0
-- duckdb 2.0.1
-- argon2 25.1.0
-- jwt 2.15.1
-- email_validator 2.4.0
+- Python == 3.13.7
+- node.js == 22.20.0
+- uvicorn == 0.55.0
+- duckdb == 2.0.1
+- argon2 == 25.1.0
+- jwt == 2.15.1
+- email_validator == 2.4.0
 
 
 ## Screenshots
