@@ -16,6 +16,9 @@ sys.path.insert(0, str(ROOT / "BACKEND"))
 os.environ.setdefault("DATABASE_PATH", str(ROOT / "hasil.duckdb"))
 os.environ.setdefault("VTEKI_AUTH_DB_PATH", "/tmp/auth_users.sqlite3")
 
+import sqlite3  # noqa: E402
+import uuid  # noqa: E402
+
 from auth_store import create_users, get_user_by_email, initialize_auth_store  # noqa: E402
 
 initialize_auth_store()
@@ -23,5 +26,13 @@ _seed = json.loads(os.getenv("VTEKI_SEED_USERS", "[]"))
 _missing = [u for u in _seed if get_user_by_email(u["email"]) is None]
 if _missing:
     create_users([(u["email"], u["role"], u["password_hash"]) for u in _missing])
+    # Every instance seeds its own store; pin user_id to the email so a token
+    # minted on one instance is accepted by the others.
+    with sqlite3.connect(os.environ["VTEKI_AUTH_DB_PATH"]) as _db:
+        for u in _missing:
+            _db.execute(
+                "UPDATE auth_users SET user_id = ? WHERE email = ?",
+                (str(uuid.uuid5(uuid.NAMESPACE_URL, u["email"].casefold())), u["email"]),
+            )
 
 from main import app  # noqa: E402,F401
