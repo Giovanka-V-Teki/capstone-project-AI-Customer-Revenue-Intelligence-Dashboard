@@ -18,7 +18,7 @@ service-account*.json
 secrets.json
 
 # Local databases and authentication stores
-*.duckdb*
+!hasil.duckdb
 *.ddb
 *.sqlite*
 *.db
