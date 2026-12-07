@@ -16,6 +16,20 @@ sys.path.insert(0, str(ROOT / "BACKEND"))
 os.environ.setdefault("DATABASE_PATH", str(ROOT / "hasil.duckdb"))
 os.environ.setdefault("VTEKI_AUTH_DB_PATH", "/tmp/auth_users.sqlite3")
 
+# Large queries spill to disk; DuckDB's default spill dir sits next to the
+# read-only database file, so point it at /tmp for every connection.
+import duckdb  # noqa: E402
+
+_duckdb_connect = duckdb.connect
+
+
+def _connect_with_tmp(*args, **kwargs):
+    config = {"temp_directory": "/tmp/duckdb_tmp", **(kwargs.pop("config", None) or {})}
+    return _duckdb_connect(*args, config=config, **kwargs)
+
+
+duckdb.connect = _connect_with_tmp
+
 import sqlite3  # noqa: E402
 import uuid  # noqa: E402
 
