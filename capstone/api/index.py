@@ -35,4 +35,15 @@ if _missing:
                 (str(uuid.uuid5(uuid.NAMESPACE_URL, u["email"].casefold())), u["email"]),
             )
 
+# Token-version bumps (logout, role change) would only land in this instance's
+# /tmp store and make tokens fail on the others, so logout here just clears the
+# cookie. Must be patched before routers.auth imports the name.
+# ponytail: a logged-out token stays valid until its TTL (15 min); move the
+# auth store to a shared DB to restore server-side revocation.
+import auth_store  # noqa: E402
+
+auth_store.increment_token_version = (
+    lambda user_id: auth_store.get_user_by_id(user_id) is not None
+)
+
 from main import app  # noqa: E402,F401
